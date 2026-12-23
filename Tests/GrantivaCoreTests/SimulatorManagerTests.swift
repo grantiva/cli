@@ -105,6 +105,63 @@ final class SimulatorManagerTests: XCTestCase {
         XCTAssertNil(SimulatorManager.newestIPhone(catalogJSON: Data(json.utf8)))
         XCTAssertNil(SimulatorManager.newestIPhone(catalogJSON: Data("not json".utf8)))
     }
+
+    // MARK: - Two runtimes with one version
+
+    /// iOS 27.2 for most models, and a second iOS 27.2 for iPhone Duo only, in either order.
+    private static func duoCatalog(duoFirst: Bool, withDuoRuntime: Bool = true) -> String {
+        let prefix = "com.apple.CoreSimulator.SimRuntime."
+        let main = #"{"name":"iOS 27.2","identifier":"\#(prefix)iOS-27-2","version":"27.2","isAvailable":true,"platform":"iOS","supportedDeviceTypes":[{"identifier":"t.17"}]}"#
+        let duo = #"{"name":"iOS 27.2","identifier":"\#(prefix)iOS-27-2-iPhone19-4","version":"27.2","isAvailable":true,"platform":"iOS","supportedDeviceTypes":[{"identifier":"t.duo"}]}"#
+        let runtimes = withDuoRuntime ? (duoFirst ? [duo, main] : [main, duo]) : [main]
+        return #"""
+        {"devicetypes":[
+          {"name":"iPhone Duo","identifier":"t.duo","minRuntimeVersionString":"27.1.0","productFamily":"iPhone"},
+          {"name":"iPhone 17","identifier":"t.17","minRuntimeVersionString":"26.0.0","productFamily":"iPhone"}
+        ],"runtimes":[\#(runtimes.joined(separator: ","))]}
+        """#
+    }
+
+    func testEnsureSelectsTheRuntimeThatSupportsTheDeviceType() async throws {
+        for duoFirst in [true, false] {
+            for runtime in [nil, "latest", "27.2", "iOS 27.2"] {
+                let simctl = FakeSimctl(devices: [])
+                simctl.catalog = Self.duoCatalog(duoFirst: duoFirst)
+                let (manager, _, _) = makeManager(simctl)
+                let phone = try await manager.ensure(name: "iPhone 17", runtime: runtime, boot: false)
+                let duo = try await manager.ensure(name: "iPhone Duo", runtime: runtime, boot: false)
+                XCTAssertTrue(phone.created && duo.created)
+                let creates = simctl.commands.filter { $0.hasPrefix("xcrun simctl create ") }
+                XCTAssertTrue(creates[0].hasSuffix("iOS-27-2'"), creates[0])
+                XCTAssertTrue(creates[1].hasSuffix("iOS-27-2-iPhone19-4'"), creates[1])
+                // The same request again uses the same simulators.
+                let again = try await manager.ensure(name: "iPhone 17", runtime: runtime, boot: false)
+                let duoAgain = try await manager.ensure(name: "iPhone Duo", runtime: runtime, boot: false)
+                XCTAssertFalse(again.created || duoAgain.created)
+            }
+        }
+    }
+
+    func testEnsureNamesTheRuntimeThatDoesNotSupportTheDeviceType() async throws {
+        let simctl = FakeSimctl(devices: [])
+        simctl.catalog = Self.duoCatalog(duoFirst: false, withDuoRuntime: false)
+        let (manager, _, _) = makeManager(simctl)
+        do {
+            _ = try await manager.ensure(name: "iPhone Duo", boot: false)
+            XCTFail("ensure must fail")
+        } catch {
+            XCTAssertTrue("\(error)".contains("iPhone Duo is not supported"), "\(error)")
+        }
+        XCTAssertFalse(simctl.commands.contains { $0.hasPrefix("xcrun simctl create ") })
+    }
+
+    func testNewestIPhoneNeedsARuntimeThatSupportsIt() {
+        let without = Self.duoCatalog(duoFirst: false, withDuoRuntime: false)
+        XCTAssertEqual(SimulatorManager.newestIPhone(catalogJSON: Data(without.utf8)), "iPhone 17")
+        let with = Self.duoCatalog(duoFirst: false)
+        XCTAssertEqual(SimulatorManager.newestIPhone(catalogJSON: Data(with.utf8)), "iPhone Duo")
+    }
+
     // MARK: - Fake simctl harness
 
     private func makeManager(
@@ -717,7 +774,7 @@ final class FakeSimctl: @unchecked Sendable {
             case command == "xcrun simctl list devices --json":
                 return deviceListJSON()
             case command == "xcrun simctl list devicetypes runtimes --json":
-                return Self.catalogJSON
+                return catalog
             case command.hasPrefix("xcrun simctl create "):
                 let parts = command.components(separatedBy: "'")
                 let udid = "CREATED-\(created.count + 1)"
@@ -767,6 +824,7 @@ final class FakeSimctl: @unchecked Sendable {
         return String(decoding: data, as: UTF8.self)
     }
 
+    var catalog = FakeSimctl.catalogJSON
     static let catalogJSON = """
     {"devicetypes": [
       {"name": "iPhone 17", "identifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17"},

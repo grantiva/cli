@@ -279,19 +279,26 @@ public struct SimulatorManager: Sendable, Decodable {
             return match
         }
         let availableRuntimes = catalog.runtimes.filter { $0.isAvailable && $0.identifier.contains("iOS") }
-        func resolveRuntime(_ wanted: String) throws -> SimctlCatalog.Runtime {
+        /// The installed runtimes that `wanted` can mean. Two runtimes can have
+        /// the same version: Xcode installs a separate iOS 27.2 runtime that
+        /// supports only iPhone Duo. The device type selects between them.
+        func runtimeCandidates(_ wanted: String) throws -> [SimctlCatalog.Runtime] {
             if wanted.lowercased() == "latest" {
-                guard let latest = availableRuntimes.max(by: { versionIsLess($0.version, $1.version) }) else {
+                guard !availableRuntimes.isEmpty else {
                     throw GrantivaError.invalidArgument("No available iOS simulator runtime is installed")
                 }
-                return latest
+                return availableRuntimes
             }
-            guard let match = availableRuntimes.first(where: { $0.identifier == wanted || $0.name == wanted || $0.version == wanted }) else {
+            let matches = availableRuntimes.filter { $0.identifier == wanted || $0.name == wanted || $0.version == wanted }
+            guard !matches.isEmpty else {
                 throw GrantivaError.invalidArgument("Simulator runtime not found or unavailable: \"\(wanted)\"")
             }
-            return match
+            return matches
         }
-        let pinnedRuntime = try requestedRuntime.map(resolveRuntime)
+        func newestRuntime(in candidates: [SimctlCatalog.Runtime], supporting type: String?) -> SimctlCatalog.Runtime? {
+            candidates.filter { $0.supports(type) }.max { versionIsLess($0.version, $1.version) }
+        }
+        let pinnedRuntimes = try requestedRuntime.map(runtimeCandidates)
 
         // The look-up/create pair runs under a cross-process lock so two
         // concurrent runs asking for the same name reuse one device instead of
@@ -302,9 +309,12 @@ public struct SimulatorManager: Sendable, Decodable {
             if let existing = named.first {
                 // Only enforce the configuration the caller actually asked for.
                 let typeMatches = requestedType.map { existing.deviceTypeIdentifier == $0.identifier } ?? true
-                let runtimeMatches = pinnedRuntime.map { existing.runtime == $0.shortName } ?? true
+                let wantedRuntime = pinnedRuntimes.flatMap { newestRuntime(in: $0, supporting: existing.deviceTypeIdentifier) }
+                let runtimeMatches = pinnedRuntimes.map { candidates in
+                    candidates.contains { $0.shortName == existing.runtime && $0.version == wantedRuntime?.version }
+                } ?? true
                 guard typeMatches && runtimeMatches else {
-                    let requested = [requestedType?.name, pinnedRuntime?.name].compactMap { $0 }.joined(separator: ", ")
+                    let requested = [requestedType?.name, (wantedRuntime ?? pinnedRuntimes?.first)?.name].compactMap { $0 }.joined(separator: ", ")
                     // Names, as the result reports them; the identifier only
                     // when the catalog has no name for it.
                     let typeName = catalog.deviceTypes.first { $0.identifier == existing.deviceTypeIdentifier }?.name
@@ -329,7 +339,11 @@ public struct SimulatorManager: Sendable, Decodable {
                 }
                 type = match
             }
-            let runtime = try pinnedRuntime ?? resolveRuntime("latest")
+            let candidates = try pinnedRuntimes ?? runtimeCandidates("latest")
+            guard let runtime = newestRuntime(in: candidates, supporting: type.identifier) else {
+                let names = Set(candidates.map(\.name)).sorted().joined(separator: ", ")
+                throw GrantivaError.invalidArgument("\(type.name) is not supported by the simulator runtime: \(names)")
+            }
             let udid = try await execute("xcrun simctl create \(shellQuoted(name)) \(shellQuoted(type.identifier)) \(shellQuoted(runtime.identifier))")
             try provenance.register(udid: udid, name: name)
             return (true, udid)
@@ -526,19 +540,18 @@ public struct SimulatorManager: Sendable, Decodable {
     }
 
     /// The iPhone type with the highest minimum runtime that the newest
-    /// available iOS runtime satisfies; ties go to simctl's order, which lists
+    /// available iOS runtime satisfies. An installed runtime must support the type. Ties go to simctl's order, which lists
     /// the newest models first.
     static func newestIPhone(catalogJSON: Data) -> String? {
         guard let catalog = try? JSONDecoder().decode(SimctlCatalog.self, from: catalogJSON) else { return nil }
-        let installed = catalog.runtimes
+        let runtimes = catalog.runtimes
             .filter { $0.isAvailable && ($0.platform == "iOS" || $0.identifier.contains(".iOS-")) }
-            .map(\.version)
-            .max(by: versionIsLess)
+        let installed = runtimes.map(\.version).max(by: versionIsLess)
         guard let installed else { return nil }
         var best: (name: String, min: String)?
         for type in catalog.devicetypes where type.productFamily == "iPhone" || type.name.hasPrefix("iPhone") {
             let min = type.minRuntimeVersionString ?? "0"
-            guard !versionIsLess(installed, min) else { continue }
+            guard !versionIsLess(installed, min), runtimes.contains(where: { $0.supports(type.identifier) }) else { continue }
             if best == nil || versionIsLess(best!.min, min) { best = (type.name, min) }
         }
         return best?.name
@@ -589,6 +602,14 @@ private struct SimctlCatalog: Decodable {
     struct Runtime: Decodable {
         let name: String; let identifier: String; let version: String; let isAvailable: Bool
         var platform: String? = nil
+        var supportedDeviceTypes: [SupportedDeviceType]? = nil
+        struct SupportedDeviceType: Decodable { let identifier: String }
+        /// Returns `true` if this runtime can run `deviceType`. If the type is
+        /// unknown, or simctl reports no list, there is nothing to exclude.
+        func supports(_ deviceType: String?) -> Bool {
+            guard let deviceType, let supportedDeviceTypes else { return true }
+            return supportedDeviceTypes.contains { $0.identifier == deviceType }
+        }
         var shortName: String { identifier.replacingOccurrences(of: "com.apple.CoreSimulator.SimRuntime.", with: "") }
     }
     let devicetypes: [DeviceType]
