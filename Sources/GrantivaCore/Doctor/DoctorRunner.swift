@@ -20,6 +20,7 @@ public struct DoctorRunner: Sendable {
             checks.append(await checkXcode(required: required).inSection(toolchain))
             checks.append(await checkXcodeVersion(required: required).inSection(toolchain))
             checks.append(await checkBootedSimulator())
+            checks.append(checkSimslim())
         }
         if platforms.contains(.android) {
             let sdk = AndroidSDK.locate()
@@ -146,6 +147,25 @@ public struct DoctorRunner: Sendable {
             fix: fix,
             section: .advisory
         )
+    }
+
+    /// `simslim` is optional, so a missing tool is advice and never an error.
+    func checkSimslim(slimmer: SimulatorSlimmer = .live) -> DoctorCheck {
+        let name = "Simulator Slimming"
+        if slimmer.mode == .off {
+            return DoctorCheck(
+                name: name, status: .ok,
+                message: "Disabled by \(SimulatorSlimmer.modeVariable)=off", fix: nil, section: .advisory
+            )
+        }
+        guard let path = slimmer.executablePath() else {
+            return DoctorCheck(
+                name: name, status: .warning,
+                message: "simslim is not installed. Simulators use about 3 times more memory.",
+                fix: "Run: brew install mobai-app/tap/simslim", section: .advisory
+            )
+        }
+        return DoctorCheck(name: name, status: .ok, message: path, fix: nil, section: .advisory)
     }
 
     func checkRunner(
