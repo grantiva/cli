@@ -1,1 +1,1 @@
-public let grantivaVersion = "2.1.0"
+public let grantivaVersion = "2.2.0"
