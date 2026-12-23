@@ -96,6 +96,14 @@ jobs:
               bin.install_symlink libexec/"grantiva"
             end
 
+            def caveats
+              <<~EOS
+                Optional: install simslim to run simulators with about one third of the memory.
+                  brew install mobai-app/tap/simslim
+                Grantiva uses simslim automatically when it is installed.
+              EOS
+            end
+
             test do
               assert_match "USAGE: grantiva", shell_output("#{bin}/grantiva --help 2>&1")
             end

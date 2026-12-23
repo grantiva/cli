@@ -86,7 +86,8 @@ public struct SimulatorCapacity: Sendable {
     ) {
         let environment = ProcessInfo.processInfo.environment
         self.directory = directory ?? Self.defaultDirectory(environment: environment)
-        self.maximum = maximum ?? Self.positiveInt(environment["GRANTIVA_MAX_SIMULATORS"]) ?? 4
+        self.maximum = maximum ?? Self.positiveInt(environment["GRANTIVA_MAX_SIMULATORS"])
+            ?? (SimulatorSlimmer(environment: environment).isActive ? SimulatorSlimmer.slimDefaultMaximum : 4)
         self.waitTimeout = waitTimeout ?? Self.nonnegativeDouble(environment["GRANTIVA_SIMULATOR_WAIT_TIMEOUT_SECONDS"]) ?? 600
         self.pollInterval = pollInterval
     }

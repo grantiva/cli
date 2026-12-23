@@ -193,6 +193,8 @@ A flow header `env:` block (in a `run --flow` file or a Maestro-format `grantiva
 | `GRANTIVA_PLATFORM` | `ios` or `android`, like `--platform`. |
 | `GRANTIVA_SESSION_ID` | Durable owner for simulator capacity slots (see below). |
 | `GRANTIVA_MAX_SIMULATORS`, `GRANTIVA_SIMULATOR_WAIT_TIMEOUT_SECONDS` | Simulator capacity policy. |
+| `GRANTIVA_SIMULATOR_SLIM` | Which simulators Grantiva slims: `created` (default), `always`, or `off` (see Slim simulators). |
+| `GRANTIVA_SIMULATOR_SLIM_EXCEPT` | Comma-separated `simslim` categories to keep enabled, such as `store,photos`. |
 | `GRANTIVA_SIMULATOR_BOOT_TIMEOUT_SECONDS`, `GRANTIVA_SIMULATOR_BOOTSTATUS_GRACE_SECONDS` | Bound on waiting for a booting simulator (defaults 300 and 60). After the grace period, `simctl list` showing the simulator Booted ends a `simctl bootstatus -b` that has not returned; past the timeout the boot fails. |
 | `GRANTIVA_SIMULATOR_LIST_TIMEOUT_SECONDS` | Bound on each `simctl list` call when ensuring or booting a simulator (default 120). A call that has not returned is ended and run once more; a second stall fails with an error naming this setting. |
 | `GRANTIVA_RUNNER_HOME` | Runner directory, default `~/.grantiva/runner`. It holds simulator `locks/`, the WebDriverAgent build `cache/`, and one runner install per version under `versions/<stamp>/`; a home other than the default also holds its own `simulator-capacity/` (see Simulators Grantiva created). When an install is needed (no install of this version yet), grantiva first checks the `grantiva_GrantivaCore.bundle` beside the binary: a bundle from another release fails the install, names the bundle and either both runner versions or the tarball it lacks, leaves any existing install untouched, and leaves no empty `versions/<stamp>/` directory. An existing install of the current version is used as it is, without reading the bundle; `grantiva runner install` then warns when the bundle does not carry that runner, and every command that uses the runner warns (once) when no bundle is beside the binary at all, since the next fresh install would fail. A relative path is resolved against the current directory, and the home is always printed in its resolved form (`/private/tmp/…`, not `/tmp/…`), whether or not it exists yet. |
@@ -579,8 +581,9 @@ Without `--report-dir` the runner's report goes to a temporary directory that
 is deleted when the command exits, so its paths are not printed; the run says
 `Report not kept; pass --report-dir <dir> to keep report.json, JUnit and Allure.`
 
-Grantiva admits at most four Grantiva-booted simulators at once. A fifth boot
-waits for up to ten minutes and reports the sessions occupying capacity. Set
+Grantiva admits at most four Grantiva-booted simulators at once, or eight if
+`simslim` is installed (see Slim simulators). A boot over the limit waits for up
+to ten minutes and reports the sessions occupying capacity. Set
 `GRANTIVA_SESSION_ID` to a ticket identifier so separate CLI commands share one
 durable owner, and release it when the ticket completes:
 
@@ -610,6 +613,35 @@ or you pass `--device-type`; the newest installed runtime is used unless you pas
 `--runtime`. `--device-type` / `--runtime` are checked against an existing device
 only when given. `--no-boot` creates without booting. `--json` reports the UDID
 and display geometry.
+
+### Slim simulators
+
+[`simslim`](https://github.com/MobAI-App/simslim) is an optional tool that turns
+off simulator background daemons. A slim simulator uses about one third of the
+memory, so more simulators fit on one Mac. One run does not become faster, and
+each boot takes about 30 seconds longer.
+
+```bash
+brew install mobai-app/tap/simslim
+```
+
+If `simslim` is installed, Grantiva slims each simulator that it created when it
+boots that simulator. Simulators that you created do not change.
+
+**Some features do not work on a slim simulator.** Examples are push
+notifications, StoreKit tests, universal links, the photo picker, HealthKit,
+iCloud, and widgets. If your app or your flows use one of these features, keep
+its category enabled or turn off slimming:
+
+```bash
+export GRANTIVA_SIMULATOR_SLIM_EXCEPT=store,web   # keep push, StoreKit, and universal links
+export GRANTIVA_SIMULATOR_SLIM=off                # do not slim simulators
+```
+
+Run `simslim profiles` to see each category and its effect. Set
+`GRANTIVA_SIMULATOR_SLIM=always` to also slim simulators that you created. If
+`simslim` fails, Grantiva prints a warning and the run continues. To restore a
+slim simulator, run `simslim off <udid>`.
 
 ### Reclaiming a simulator
 

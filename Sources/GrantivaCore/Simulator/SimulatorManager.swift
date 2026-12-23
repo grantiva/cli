@@ -19,6 +19,8 @@ public struct SimulatorManager: Sendable, Decodable {
     private let startList: (@Sendable ([String]) throws -> SimctlListChild)?
     /// The bound on each `simctl list` call.
     private let listBound: SimctlListBound
+    /// Reduces the memory use of a simulator after its boot.
+    private let slimmer: SimulatorSlimmer
 
     public init() {
         self.init(
@@ -26,7 +28,8 @@ public struct SimulatorManager: Sendable, Decodable {
             startBootStatus: { try LiveBootStatusChild.start(udid: $0) },
             bootWait: SimulatorBootWait(),
             startList: { try LiveBootStatusChild.startSimctl($0) },
-            listBound: SimctlListBound()
+            listBound: SimctlListBound(),
+            slimmer: .live
         )
     }
 
@@ -40,11 +43,13 @@ public struct SimulatorManager: Sendable, Decodable {
         startBootStatus: (@Sendable (String) throws -> BootStatusChild)? = nil,
         bootWait: SimulatorBootWait = SimulatorBootWait(pollInterval: 0.01, environment: [:]),
         startList: (@Sendable ([String]) throws -> SimctlListChild)? = nil,
-        listBound: SimctlListBound = SimctlListBound(pollInterval: 0.01, environment: [:])
+        listBound: SimctlListBound = SimctlListBound(pollInterval: 0.01, environment: [:]),
+        slimmer: SimulatorSlimmer = .disabled
     ) {
         self.execute = execute
         self.startList = startList
         self.listBound = listBound
+        self.slimmer = slimmer
         self.capacity = capacity
         self.provenance = provenance
         self.runnerHome = runnerHome
@@ -170,6 +175,7 @@ public struct SimulatorManager: Sendable, Decodable {
                 _ = try await execute("xcrun simctl boot \(device.udid)")
                 bootIssued = true
                 _ = try await waitForBoot(udid: device.udid)
+                await slimmer.slimIfNeeded(udid: device.udid, provenance: provenance)
             }
             // The boot this record belongs to: a later boot by anyone else
             // (`simctl shutdown` then `boot`) makes the record stale.
